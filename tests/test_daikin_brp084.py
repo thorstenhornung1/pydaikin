@@ -1892,7 +1892,12 @@ async def test_unsupported_firmware_features(caplog, method, args, message):
 
 @pytest.mark.parametrize(
     'prop',
-    ['support_away_mode', 'support_advanced_modes', 'support_zone_count'],
+    [
+        'support_away_mode',
+        'support_advanced_modes',
+        'support_zone_count',
+        "support_streamer",
+    ],
 )
 def test_unsupported_support_flags(prop):
     """Away/advanced/zone support are all False on firmware 2.8.0."""

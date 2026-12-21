@@ -515,6 +515,35 @@ class Appliance(DaikinPowerMixin):
         """Return True if the device supports advanced modes."""
         return 'adv' in self.values
 
+    def _support_special_mode(self, bit: int) -> bool:
+        """Return True if the special mode at ``bit`` of ``en_spmode`` is supported.
+
+        ``en_spmode`` (``aircon/get_model_info``) is a bitmask: 1 = Powerful,
+        2 = Econo, 4 = Streamer. Without it, all of them are assumed.
+        """
+        if not self.support_advanced_modes:
+            return False
+        try:
+            spmode = int(self.values.get("en_spmode", invalidate=False))
+        except (TypeError, ValueError):
+            return True
+        return bool(spmode >> bit & 1)
+
+    @property
+    def support_powerful_mode(self) -> bool:
+        """Return True if the device supports Powerful mode."""
+        return self._support_special_mode(0)
+
+    @property
+    def support_econo_mode(self) -> bool:
+        """Return True if the device supports Econo mode."""
+        return self._support_special_mode(1)
+
+    @property
+    def support_streamer(self) -> bool:
+        """Return True if the device supports the Streamer."""
+        return self._support_special_mode(2)
+
     @property
     def support_compressor_frequency(self) -> bool:
         """Return True if the device supports compressor frequency."""

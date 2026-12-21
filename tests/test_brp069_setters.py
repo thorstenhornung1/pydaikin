@@ -4,7 +4,9 @@ from aiohttp import ClientSession
 import pytest
 import pytest_asyncio
 
+from pydaikin.daikin_airbase import DaikinAirBase
 from pydaikin.daikin_brp069 import DaikinBRP069
+from pydaikin.exceptions import DaikinCommandRejected
 
 
 @pytest_asyncio.fixture
@@ -366,3 +368,33 @@ async def test_wifi_signal_invalid(aresponses, client_session):
     device.values.update_by_resource("common/basic_info", {"radio1": "-"})
 
     assert device.wifi_signal is None
+
+
+@pytest.mark.parametrize("device_class", [DaikinBRP069, DaikinAirBase])
+@pytest.mark.parametrize(
+    ("method", "args", "path"),
+    [
+        ("set_holiday", ("1",), "common/set_holiday"),
+        ("set_advanced_mode", ("econo", "1"), "aircon/set_special_mode"),
+        ("set_streamer", ("1",), "aircon/set_special_mode"),
+        ("set_led", ("off",), "common/set_led"),
+        ("set_demand_control", ("on", 40, 0), "aircon/set_demand_control"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_rejected_write_raises(
+    aresponses, client_session, device_class, method, args, path
+):
+    """A write the adapter rejects raises once and leaves the cache unchanged."""
+    prefix = "/skyfi/" if device_class is DaikinAirBase else "/"
+    aresponses.add(path_pattern=prefix + path, response="ret=PARAM NG")
+    device = device_class("192.168.1.100", session=client_session)
+    device.values.update({"en_hol": "0", "adv": "", "led": "1"})
+
+    with pytest.raises(DaikinCommandRejected) as err:
+        await getattr(device, method)(*args)
+
+    assert err.value.ret == "PARAM NG"
+    assert len(aresponses.history) == 1
+    assert dict(device.values) == {"en_hol": "0", "adv": "", "led": "1"}
+    aresponses.assert_all_requests_matched()

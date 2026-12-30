@@ -21,11 +21,7 @@ name: Update community wiki
 
 on:
   push:
-    branches: [master]
-    paths:
-      - "scripts/generate_community_wiki.py"
-      - "config/**"
-      - "pydaikin/**"
+    branches: [master, test/community-wiki-run]
   schedule:
     - cron: "23 4 * * MON"
   workflow_dispatch:
@@ -38,7 +34,7 @@ concurrency:
 jobs:
   update-wiki:
     # Forks have no use for this page; without the guard their schedule would run.
-    if: github.repository == 'fredrike/pydaikin'
+    if: github.repository == 'thorstenhornung1/pydaikin'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

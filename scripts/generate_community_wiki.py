@@ -3,9 +3,10 @@
 
 The page lists, per adapter, who contributed to its source files (taken from the
 git history) and who volunteered to test changes on real hardware
-(``config/testers.json``). People are shown by GitHub login, never by e-mail
-address. The output contains no wall-clock date, so an unchanged repository
-always yields the same page.
+(``config/testers.json``), followed by the state of the Home Assistant forum
+topics in ``config/forums.json``. People are shown by GitHub login, never by
+e-mail address. The output contains no wall-clock date, so an unchanged
+repository and unchanged forum topics always yield the same page.
 
 Usage: ``python scripts/generate_community_wiki.py --output <file>``
 """
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 import http.client
 import json
@@ -37,6 +38,7 @@ DEFAULT_BRANCH = "master"
 SHARED_GROUP = "Shared code"
 ACTIVE_SECONDS = 365 * 24 * 3600
 API_URL = "https://api.github.com"
+FORUM_URL = "https://community.home-assistant.io"
 USER_AGENT = "pydaikin-community-wiki"
 TIMEOUT = 10
 
@@ -117,6 +119,17 @@ class Platform:
     files: list[str]
     missing: list[str] = field(default_factory=list)
     commits: list[Commit] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Topic:
+    """A forum topic; the numbers are None while its state is not known."""
+
+    topic_id: int
+    title: str
+    posts: int | None = None
+    latest_post: int | None = None
+    last_activity: str | None = None
 
 
 Resolver = Callable[[str], Account | None]
@@ -400,6 +413,68 @@ def load_testers(path: Path, adapters: Sequence[str]) -> list[dict[str, str]]:
     )
 
 
+def load_forums(path: Path) -> list[Topic]:
+    """Return the forum topics to list."""
+    data = load_json(path)
+    if not isinstance(data, list):
+        raise WikiError(f"{path.name}: expected a list of topics")
+    topics = []
+    for number, entry in enumerate(data, start=1):
+        topic_id = entry.get("id") if isinstance(entry, dict) else None
+        title = entry.get("title") if isinstance(entry, dict) else None
+        valid_id = isinstance(topic_id, int) and not isinstance(topic_id, bool)
+        if not valid_id or topic_id <= 0 or not isinstance(title, str):
+            raise WikiError(
+                f'{path.name}: entry {number} needs a numeric "id" and a "title"'
+            )
+        topics.append(Topic(topic_id, title))
+    return topics
+
+
+def whole_number(value: Any) -> int:
+    """Return ``value`` if it is a count, that is an integer that is not negative."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"not a count: {value!r}")
+    return value
+
+
+def fetch_topic(topic: Topic) -> Topic:
+    """Add the current state of a topic from the public Discourse JSON.
+
+    Any failure is logged and leaves the topic without numbers, so that it is
+    still listed (as "not available") and the job does not fail.
+    """
+    request = urllib.request.Request(
+        f"{FORUM_URL}/t/{topic.topic_id}.json",
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            data = json.load(response)
+        return replace(
+            topic,
+            posts=whole_number(data["posts_count"]),
+            latest_post=whole_number(data["highest_post_number"]),
+            last_activity=datetime.fromisoformat(data["last_posted_at"])
+            .astimezone(UTC)
+            .date()
+            .isoformat(),
+        )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        ArithmeticError,
+        RecursionError,
+        http.client.HTTPException,
+    ) as err:
+        _LOGGER.warning(
+            "Forum topic %d is not available (%s)", topic.topic_id, type(err).__name__
+        )
+        return topic
+
+
 def profile_link(login: str) -> str:
     """Return a Markdown link to a GitHub profile (without an @-mention)."""
     return f"[{login}](https://github.com/{login})"
@@ -464,10 +539,38 @@ def render_testers(testers: Sequence[dict[str, str]], blob_url: str) -> list[str
     ]
 
 
+def render_forums(topics: Sequence[Topic], blob_url: str) -> list[str]:
+    """Render the section with the forum topics; nothing without topics."""
+    if not topics:
+        return []
+    lines = [
+        "## Home Assistant community",
+        "",
+        "Topics in the Home Assistant forum about the adapters and the "
+        f"integration; the list is [`config/forums.json`]({blob_url}/config/"
+        "forums.json).",
+        "",
+        "| Topic | Posts | Last activity | Latest post |",
+        "| --- | ---: | --- | --- |",
+    ]
+    for topic in topics:
+        url = f"{FORUM_URL}/t/{topic.topic_id}"
+        cells = ["not available", "", ""]
+        if topic.posts is not None:
+            cells = [
+                str(topic.posts),
+                str(topic.last_activity),
+                f"[#{topic.latest_post}]({url}/{topic.latest_post})",
+            ]
+        lines.append(f"| [{markdown_text(topic.title)}]({url}) | {' | '.join(cells)} |")
+    return [*lines, ""]
+
+
 def render_page(
     platforms: Sequence[Platform],
     tables: Sequence[Sequence[Contributor]],
     testers: Sequence[dict[str, str]],
+    topics: Sequence[Topic],
     repository: str,
 ) -> str:
     """Render the whole page."""
@@ -476,9 +579,9 @@ def render_page(
     lines = [
         "This page is generated by [`scripts/generate_community_wiki.py`]"
         f"({blob_url}/scripts/generate_community_wiki.py) from the git history of "
-        f"[{repository}]({repo_url}) and the files in [`config/`]({repo_url}/tree/"
-        f"{DEFAULT_BRANCH}/config). Do not edit it here: the next run overwrites "
-        "it.",
+        f"[{repository}]({repo_url}), the files in [`config/`]({repo_url}/tree/"
+        f"{DEFAULT_BRANCH}/config) and the public data of the Home Assistant "
+        "forum. Do not edit it here: the next run overwrites it.",
         "",
         "## Contributors per adapter",
         "",
@@ -492,25 +595,33 @@ def render_page(
     for platform, rows in zip(platforms, tables, strict=True):
         lines += render_platform(platform, rows, blob_url)
     lines += render_testers(testers, blob_url)
+    lines += render_forums(topics, blob_url)
     return "\n".join(lines)
 
 
 def build_page(
-    repo: Path, config: Path, repository: str, resolver: Resolver | None = None
+    repo: Path,
+    config: Path,
+    repository: str,
+    resolver: Resolver | None = None,
+    fetch: Callable[[Topic], Topic] | None = None,
 ) -> str:
     """Read the configuration and the history and return the page.
 
-    Without ``resolver`` nothing is requested from the network.
+    Without ``resolver`` and ``fetch`` nothing is requested from the network.
     """
     groups = load_platforms(config / "platforms.json")
     adapters = [name for name in groups if name != SHARED_GROUP]
     testers = load_testers(config / "testers.json", adapters)
+    topics = load_forums(config / "forums.json")
     platforms, newest = collect(repo, groups)
     people = identify(
         (commit for platform in platforms for commit in platform.commits), resolver
     )
     tables = [summarise(platform.commits, people, newest) for platform in platforms]
-    return render_page(platforms, tables, testers, repository)
+    if fetch:
+        topics = [fetch(topic) for topic in topics]
+    return render_page(platforms, tables, testers, topics, repository)
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -547,6 +658,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.config_dir or args.repo_dir / "config",
             args.repository,
             resolver,
+            None if args.offline else fetch_topic,
         )
     except WikiError as err:
         _LOGGER.error("%s", err)

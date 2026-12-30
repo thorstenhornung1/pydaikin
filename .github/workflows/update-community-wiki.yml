@@ -1,0 +1,98 @@
+name: Update community wiki
+
+# Generates the page "Community-and-Maintenance" and pushes it to the wiki, which
+# is a separate git repository (<repository>.wiki.git) that exists once the first
+# wiki page has been created by hand.
+#
+# The push uses the job's GITHUB_TOKEN with "contents: write". GitHub's
+# documentation does not state that this token may push to the wiki; it says
+# that the token is an installation access token limited to this repository and
+# that "Contents" is the permission for Git access over HTTP:
+# https://docs.github.com/en/actions/concepts/security/github_token
+# https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app#choosing-permissions-for-git-access
+# Should the push be rejected, add a repository secret WIKI_TOKEN (a personal
+# access token); it then takes precedence. Neither kind of token has been tried
+# for this: prefer a fine-grained one restricted to this repository with
+# "Contents: read and write"; a classic one needs the scope "repo", which
+# reaches every repository of its owner.
+#
+# GitHub disables the schedule of a public repository after 60 days without
+# repository activity; re-enable the workflow in the Actions tab then.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "scripts/generate_community_wiki.py"
+      - "config/**"
+      - "pydaikin/**"
+  schedule:
+    - cron: "23 4 * * MON"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: community-wiki
+
+jobs:
+  update-wiki:
+    # Forks have no use for this page; without the guard their schedule would run.
+    if: github.repository == 'fredrike/pydaikin'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # read the history, push to the wiki repository
+    env:
+      PAGE: Community-and-Maintenance.md
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the page is built from the full history
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Generate the page
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # only read: commit author -> login
+        run: python scripts/generate_community_wiki.py --output "$RUNNER_TEMP/$PAGE"
+
+      - name: Publish to the wiki
+        env:
+          WIKI_REMOTE: ${{ github.server_url }}/${{ github.repository }}.wiki.git
+          WIKI_TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$RUNNER_TEMP/$PAGE" ]; then
+            echo "::warning::No page was generated (the GitHub API was not usable, see the previous step); the wiki is left as it is."
+            exit 0
+          fi
+          # Hand the token to git as a header for github.com only, so that it is
+          # neither part of the URL nor written to disk.
+          auth="$(printf 'x-access-token:%s' "$WIKI_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          export GIT_TERMINAL_PROMPT=0
+
+          wiki="$RUNNER_TEMP/wiki"
+          if ! git clone --quiet --depth 1 "$WIKI_REMOTE" "$wiki"; then
+            echo "::error::Cannot clone $WIKI_REMOTE (git's message is above). If the wiki has no page yet, enable it in the repository settings and create its first page once by hand: the wiki repository does not exist before that. If access was denied, add the secret WIKI_TOKEN."
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/$PAGE" "$wiki/$PAGE"
+          cd "$wiki"
+          git add -- "$PAGE"
+          if git diff --cached --quiet; then
+            echo "The wiki page is up to date."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet --message "Update $PAGE from ${GITHUB_SHA::7}"
+          git push --quiet origin HEAD
+          echo "Published $PAGE."

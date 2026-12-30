@@ -1,0 +1,17 @@
+{
+  "platforms": {
+    "BRP069": ["pydaikin/daikin_brp069.py"],
+    "BRP072C": ["pydaikin/daikin_brp072c.py"],
+    "BRP084": ["pydaikin/daikin_brp084.py"],
+    "AirBase": ["pydaikin/daikin_airbase.py"],
+    "SkyFi": ["pydaikin/daikin_skyfi.py"]
+  },
+  "shared": [
+    "pydaikin/daikin_base.py",
+    "pydaikin/factory.py",
+    "pydaikin/discovery.py",
+    "pydaikin/power.py",
+    "pydaikin/response.py",
+    "pydaikin/values.py"
+  ]
+}

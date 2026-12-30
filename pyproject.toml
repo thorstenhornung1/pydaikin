@@ -32,6 +32,8 @@ Issues = "https://github.com/fredrike/pydaikin/issues"
 
 [tool.setuptools]
 script-files = ['bin/pydaikin']
+# Explicit, because automatic discovery refuses a second top-level directory (config/).
+packages = ["pydaikin"]
 
 [tool.pytype]
 python_version = 3.12
